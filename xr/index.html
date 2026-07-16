@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SDS XR — Standee Demo</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0d12;color:#e7eaf0;
+    font-family:system-ui,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
+  #wrap{position:fixed;inset:0;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;text-align:center;padding:24px;gap:14px}
+  h1{font-size:20px;margin:0;font-weight:700;letter-spacing:.02em}
+  p{font-size:14px;line-height:1.7;margin:0;color:#aab2c2;max-width:420px}
+  code{background:#1a1f2b;padding:1px 6px;border-radius:5px;color:#cdd5e6}
+  #hint{font-size:12px;color:#7c8698;max-width:420px}
+  .warn{color:#f0b35b}
+  /* ARButton は three が body 末尾に差し込む。位置だけ整える */
+</style>
+</head>
+<body>
+<div id="wrap">
+  <h1>SDS XR — 立ち姿デモ</h1>
+  <p>下の <b>「ENTER AR」</b> を押すとカメラ越しの現実に切り替わり、キャラクターが等身大で立ちます。</p>
+  <p id="hint">
+    トリガー：指した床へ移動／スティック上下：サイズ変更<br>
+    ※ <b>Meta Quest のブラウザ</b>で、この <b>https のURL</b> を開くこと。
+  </p>
+  <p id="err" class="warn"></p>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { ARButton } from 'three/addons/webxr/ARButton.js';
+
+const errEl = document.getElementById('err');
+
+// WebXR 対応チェック（非対応端末で開いたとき用の親切表示）
+if (!('xr' in navigator)) {
+  errEl.textContent = 'この端末/ブラウザは WebXR に対応していません。Quest のブラウザで開いてください。';
+}
+
+// ---- three 基本 ----
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, 0.01, 40);
+
+const renderer = new THREE.WebGLRenderer({ antialias:true, alpha:true });
+renderer.setPixelRatio(devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor'); // y=0 を床に
+document.body.appendChild(renderer.domElement);
+
+// パススルー（immersive-ar）で起動。床基準・ハンド/バウンドは任意
+const btn = ARButton.createButton(renderer, {
+  optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking']
+});
+document.body.appendChild(btn);
+
+// 照明（standee は unlit なので影ディスク＆将来の3D用に薄く）
+scene.add(new THREE.HemisphereLight(0xffffff, 0x223344, 1.2));
+
+// ---- standee（立て看板式キャラ）----
+const IMG = 'phi_cut.png';
+const IMG_W = 1024, IMG_H = 1536;         // 元画像アスペクト
+let baseHeight = 1.6;                       // 等身大の高さ(m)
+const standee = new THREE.Group();          // 原点＝足元
+standee.position.set(0, 0, -2);             // 最初は2m前の床に
+scene.add(standee);
+
+const loader = new THREE.TextureLoader();
+loader.load(IMG, (tex) => {
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  const w = baseHeight * IMG_W / IMG_H;
+  const geo = new THREE.PlaneGeometry(w, baseHeight);
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex, transparent:true, alphaTest:0.5, side:THREE.DoubleSide,
+    toneMapped:false
+  });
+  const plane = new THREE.Mesh(geo, mat);
+  plane.position.y = baseHeight/2;          // 板の中心を上げ、group原点を足元に
+  plane.name = 'billboard';
+  standee.add(plane);
+}, undefined, () => {
+  errEl.textContent = '画像 phi_cut.png を読み込めませんでした（同じフォルダに置かれているか確認）。';
+});
+
+// 足元の影ディスク（放射グラデを canvas で生成）
+(function addShadow(){
+  const c = document.createElement('canvas'); c.width=c.height=128;
+  const g = c.getContext('2d');
+  const rad = g.createRadialGradient(64,64,4,64,64,64);
+  rad.addColorStop(0,'rgba(0,0,0,0.42)');
+  rad.addColorStop(1,'rgba(0,0,0,0)');
+  g.fillStyle = rad; g.fillRect(0,0,128,128);
+  const t = new THREE.CanvasTexture(c);
+  const m = new THREE.MeshBasicMaterial({ map:t, transparent:true, depthWrite:false });
+  const disc = new THREE.Mesh(new THREE.PlaneGeometry(0.9,0.9), m);
+  disc.rotation.x = -Math.PI/2;
+  disc.position.y = 0.005;
+  standee.add(disc);
+})();
+
+// 名札スプライト（浮くデータ札の最小例）
+(function addLabel(){
+  const c = document.createElement('canvas'); c.width=512; c.height=140;
+  const g = c.getContext('2d');
+  g.fillStyle = 'rgba(16,20,30,0.82)'; roundRect(g,6,6,500,128,20); g.fill();
+  g.strokeStyle = 'rgba(120,170,255,0.9)'; g.lineWidth=3; roundRect(g,6,6,500,128,20); g.stroke();
+  g.fillStyle = '#eaf0ff'; g.font='bold 64px system-ui,sans-serif'; g.textBaseline='middle';
+  g.fillText('ファイ', 34, 56);
+  g.fillStyle = '#9fb4d8'; g.font='500 30px system-ui,sans-serif';
+  g.fillText('SDS / AI assistant', 34, 104);
+  const t = new THREE.CanvasTexture(c); t.colorSpace=THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map:t, transparent:true, depthTest:false }));
+  s.scale.set(0.5, 0.137, 1);
+  s.position.set(0, baseHeight + 0.22, 0);
+  s.name = 'label';
+  standee.add(s);
+  function roundRect(ctx,x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);
+    ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();}
+})();
+
+// ---- コントローラ（トリガーで床へ移動）----
+const raycaster = new THREE.Raycaster();
+const floor = new THREE.Plane(new THREE.Vector3(0,1,0), 0); // y=0 の床
+const tmpOrigin = new THREE.Vector3(), tmpDir = new THREE.Vector3(), hit = new THREE.Vector3();
+const m4 = new THREE.Matrix4();
+
+for (let i=0;i<2;i++){
+  const ctrl = renderer.xr.getController(i);
+  // 照準ライン
+  const lg = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0,0,0), new THREE.Vector3(0,0,-5)]);
+  const line = new THREE.Line(lg, new THREE.LineBasicMaterial({ color:0x7cc0ff }));
+  ctrl.add(line);
+  ctrl.addEventListener('selectstart', () => moveToFloor(ctrl));
+  scene.add(ctrl);
+}
+
+function moveToFloor(ctrl){
+  m4.identity().extractRotation(ctrl.matrixWorld);
+  tmpOrigin.setFromMatrixPosition(ctrl.matrixWorld);
+  tmpDir.set(0,0,-1).applyMatrix4(m4).normalize();
+  raycaster.set(tmpOrigin, tmpDir);
+  if (raycaster.ray.intersectPlane(floor, hit)){
+    standee.position.set(hit.x, 0, hit.z);
+  }
+}
+
+// ---- スティック上下でサイズ変更 ----
+function pollScale(dt){
+  const session = renderer.xr.getSession();
+  if (!session) return;
+  for (const src of session.inputSources){
+    const gp = src.gamepad;
+    if (!gp || gp.axes.length < 4) continue;
+    const y = gp.axes[3]; // 右スティックの縦（多くのQuest配置）
+    if (Math.abs(y) > 0.15){
+      baseHeight = THREE.MathUtils.clamp(baseHeight - y*dt*0.8, 0.6, 2.4);
+      applyScale();
+    }
+  }
+}
+function applyScale(){
+  const plane = standee.getObjectByName('billboard');
+  const label = standee.getObjectByName('label');
+  if (plane){
+    const w = baseHeight * IMG_W / IMG_H;
+    plane.geometry.dispose();
+    plane.geometry = new THREE.PlaneGeometry(w, baseHeight);
+    plane.position.y = baseHeight/2;
+  }
+  if (label) label.position.y = baseHeight + 0.22;
+}
+
+// ---- Yビルボード：常にカメラの方を向く（上下は起こしたまま）----
+const camPos = new THREE.Vector3();
+function faceCamera(){
+  camera.getWorldPosition(camPos);
+  const dx = camPos.x - standee.position.x;
+  const dz = camPos.z - standee.position.z;
+  standee.rotation.y = Math.atan2(dx, dz);
+}
+
+// ---- ループ ----
+let last = 0;
+renderer.setAnimationLoop((t)=>{
+  const dt = last ? Math.min((t-last)/1000, 0.05) : 0; last = t;
+  faceCamera();
+  pollScale(dt);
+  renderer.render(scene, camera);
+});
+
+addEventListener('resize', ()=>{
+  camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
